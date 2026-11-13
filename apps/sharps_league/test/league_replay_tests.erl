@@ -28,11 +28,10 @@ disagreements(Trace) ->
 replay(_League, [], _Fixture, _Php) ->
     [];
 replay(League, [Step | Later], Fixture, #{php_battles := PhpBattles} = Php) ->
-    ok = observe_facts(League, Step, Fixture),
     Battles = maps:merge(PhpBattles, battles_made(Step)),
     Numbered = Php#{php_battles := Battles},
-    case step(League, Step, fun(Kind, Number) -> port_number(Kind, Number, Numbered, League)
-                            end)
+    case played(League, Step, Fixture,
+                fun(Kind, Number) -> port_number(Kind, Number, Numbered, League) end)
              ++ invariants_hold(League, Step) of
         [] -> replay(League, Later, Fixture, Numbered);
         Disagreement -> Disagreement
@@ -78,6 +77,14 @@ same_matchup(Week, Home, Away, Php, League) ->
         Numbers -> lists:max(Numbers)
     end.
 
+played(League, #{<<"event">> := <<"setup">>} = Step, Fixture, Port) ->
+    Disagreements = step(League, Step, Port),
+    ok = observe_facts(League, Step, Fixture),
+    Disagreements;
+played(League, Step, Fixture, Port) ->
+    ok = observe_facts(League, Step, Fixture),
+    step(League, Step, Port).
+
 observe_facts(League, Step, Fixture) ->
     Polls = [poll(Poll, Fixture) || Poll <- maps:get(<<"polls">>, Step, [])],
     Openings = [{openings_scheduled, [opening(Opening) || Opening <- List]}
@@ -87,7 +94,13 @@ observe_facts(League, Step, Fixture) ->
                   || #{<<"boundaries">> := #{<<"narrows_at">> := Narrows,
                                               <<"closes_at">> := Closes}} <- [Step]],
     lists:foreach(fun(Fact) -> ok = league:observe(League, Fact) end,
-                  Polls ++ Openings ++ Boundaries).
+                  Boundaries ++ Polls ++ Openings),
+    portfolios_recorded(League, Step).
+
+portfolios_recorded(League, #{<<"portfolios">> := true} = Step) ->
+    league:record_portfolios(League, at(Step));
+portfolios_recorded(_League, _Step) ->
+    ok.
 
 opening(#{<<"at">> := At, <<"priced">> := Priced}) ->
     #{at => {utc, At}, priced => Priced}.
@@ -146,16 +159,21 @@ same_state(Php, Port, Step) -> [#{step => without_facts(Step), php => Php, port 
 
 without_facts(Step) ->
     maps:without([<<"ledger">>, <<"polls">>, <<"openings">>, <<"boundaries">>,
-                  <<"teams">>, <<"funds">>, <<"battles">>, <<"standings">>], Step).
+                  <<"portfolios">>, <<"teams">>, <<"funds">>, <<"battles">>,
+                  <<"standings">>], Step).
 
 snapshot(#{<<"funds">> := Funds, <<"teams">> := Teams, <<"house">> := House} = Step) ->
     #{funds => Funds, house => House, prize_pool => maps:get(<<"prize_pool">>, Step, null),
       teams => lists:sort([{Team, Owner, Basis}
                            || #{<<"team">> := Team, <<"owner">> := Owner,
                                 <<"basis">> := Basis} <- Teams]),
-      standings => #{Owner => {Portfolio, Alpha}
-                     || Owner := #{<<"portfolio">> := Portfolio, <<"alpha">> := Alpha}
+      standings => #{Owner => {Portfolio, Alpha, change(Figures)}
+                     || Owner := #{<<"portfolio">> := Portfolio,
+                                   <<"alpha">> := Alpha} = Figures
                             <- maps:get(<<"standings">>, Step, #{})}}.
+
+change(#{<<"change">> := null}) -> no_earlier_poll;
+change(#{<<"change">> := Change}) -> Change.
 
 port_snapshot(Now, #{owners := Owners, teams := Teams} = State) ->
     #{funds => #{Owner => Funds || Owner := #{funds_units := Funds} <- Owners},
@@ -166,9 +184,10 @@ port_snapshot(Now, #{owners := Owners, teams := Teams} = State) ->
                     end,
       teams => lists:sort([{Team, Owner, Basis}
                            || Team := #{owner := Owner, basis_units := Basis} <- Teams]),
-      standings => #{Owner => {Portfolio, Alpha}
+      standings => #{Owner => {Portfolio, Alpha, Change}
                      || #{owner := Owner, portfolio_value_units := Portfolio,
-                          alpha_units := Alpha} <- league_standings:standings(Now, State)}}.
+                          alpha_units := Alpha, change_units := Change}
+                            <- league_standings:standings(Now, State)}}.
 
 draft_status(#{draft := #{stage := setup}}) -> setup;
 draft_status(#{draft := #{stage := {picking, _Slot}}}) -> active;

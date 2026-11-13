@@ -2,7 +2,7 @@
 
 -behaviour(gen_server).
 
--export([open/2, act/2, observe/2, catch_up/2, state/1, close/1]).
+-export([open/2, act/2, observe/2, catch_up/2, record_portfolios/2, state/1, close/1]).
 
 -export([init/1, handle_call/3, handle_cast/2]).
 
@@ -11,6 +11,7 @@
 -type call() :: {act, league_commands:request()}
               | {observe, league_state:event()}
               | {catch_up, {utc, integer()}}
+              | {record_portfolios, {utc, integer()}}
               | state.
 
 -spec open(file:filename(), league_state:event()) -> {ok, pid()}.
@@ -29,6 +30,10 @@ observe(League, Fact) ->
 -spec catch_up(pid(), {utc, integer()}) -> ok.
 catch_up(League, Now) ->
     gen_server:call(League, {catch_up, Now}).
+
+-spec record_portfolios(pid(), {utc, integer()}) -> ok.
+record_portfolios(League, Now) ->
+    gen_server:call(League, {record_portfolios, Now}).
 
 -spec state(pid()) -> league_state:state().
 state(League) ->
@@ -59,6 +64,8 @@ handle_call({catch_up, Now}, _From, #{state := State} = League) ->
     {reply, ok, record(league_catch_up:catch_up(Now, State), League)};
 handle_call({observe, Fact}, _From, League) ->
     {reply, ok, record([Fact], League)};
+handle_call({record_portfolios, Now}, _From, #{state := State} = League) ->
+    {reply, ok, record(league_standings:recorded(Now, State), League)};
 handle_call(state, _From, #{state := State} = League) ->
     {reply, State, League}.
 

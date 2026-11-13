@@ -13,8 +13,8 @@ money_test_() ->
                     broken(with(healthy(), [{team_sold, #{owner => <<"Bo">>,
                                                           team => <<"Navy">>,
                                                           price_units => 5000}}])))},
-     {"funds that moved without a ledger row",
-      ?_assertEqual([conservation_broken, funds_off_the_ledger],
+     {"funds that moved without a ledger row, which nothing under Alpha explains either",
+      ?_assertEqual([alpha_unexplained, conservation_broken, funds_off_the_ledger],
                     broken(with_funds(<<"Ann">>, 1, healthy())))},
      {"a row whose amount was edited after the fact",
       ?_assertEqual([chain_broken, money_created_or_destroyed],
@@ -37,7 +37,14 @@ ownership_test_() ->
                                                         <<"Rice">>, <<"Tulane">>,
                                                         <<"Duke">>]])))},
      {"an owned team that lost its cost basis",
-      ?_assertEqual([basis_mismatch], broken(without_basis(<<"Utah">>, healthy())))}].
+      ?_assertEqual([alpha_unexplained, basis_mismatch],
+                    broken(without_basis(<<"Utah">>, healthy())))}].
+
+alpha_test_() ->
+    [{"Alpha that unrealized and realized gains, Battles and payouts do not add up to; "
+      "catches a disposal that records no realized gain",
+      ?_assertEqual([alpha_unexplained],
+                    broken((healthy())#{realized := #{<<"Ann">> => 1}}))}].
 
 battles_test_() ->
     [{"a Battle refunded with no refund paid",

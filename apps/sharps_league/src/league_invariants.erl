@@ -24,7 +24,8 @@
   | {stakes_not_released, Battle :: pos_integer()}
   | {under_the_reserve, owner(), #{short_units := units(), allowed_units := units()}}
   | {prize_pool_not_distributed, #{pool_units := units(), paid_units := units()}}
-  | {held_after_the_settlement, owner(), units()}.
+  | {held_after_the_settlement, owner(), units()}
+  | {alpha_unexplained, owner(), #{alpha_units := units(), explained_units := units()}}.
 
 -define(EXTERNAL_TO_OWNERS, [contribution, commissioner_adjustment, reversal,
                              season_settlement]).
@@ -37,6 +38,8 @@
                                 payout]).
 
 -define(SET_BY_THE_COMMISSIONER, [commissioner_adjustment, reversal]).
+
+-define(PLAYED_FOR, [battle_stake, battle_winnings, battle_refund, payout]).
 
 -spec broken(utc(), league_state:state()) -> [violation()].
 broken(Now, State) ->
@@ -51,7 +54,8 @@ broken(Now, State) ->
                   stakes_released(Books, State),
                   reserves_kept(Now, Books, State),
                   prize_pool_distributed(Books, State),
-                  nothing_held_once_settled(State)]).
+                  nothing_held_once_settled(State),
+                  alpha_explained(Now, Books, State)]).
 
 books(#{owners := Owners} = State) ->
     OwnerRows = league_state:owner_ledger(State),
@@ -208,3 +212,21 @@ nothing_held_once_settled(#{season_settled := false}) ->
 nothing_held_once_settled(#{season_settled := true, owners := Owners}) ->
     [{held_after_the_settlement, Owner, Funds}
      || Owner := #{funds_units := Funds} <- maps:iterator(Owners, ordered), Funds =/= 0].
+
+alpha_explained(Now, #{by_owner := ByOwner}, #{owners := Owners} = State) ->
+    [{alpha_unexplained, Owner, #{alpha_units => Alpha, explained_units => Explained}}
+     || Owner := _Account <- Owners,
+        #{alpha_units := Alpha, team_value_units := TeamValue}
+            <- [league_standings:portfolio(Owner, Now, State)],
+        Explained <- [TeamValue - held_basis(Owner, State)
+                      + league_state:realized(Owner, State)
+                      + played_for(maps:get(Owner, ByOwner))],
+        Alpha =/= Explained].
+
+held_basis(Owner, State) ->
+    lists:sum([maps:get(basis_units, league_state:team(Team, State), 0)
+               || Team <- league_state:held_by(Owner, State)]).
+
+played_for(Rows) ->
+    lists:sum([Amount || #{type := Type, amount_units := Amount} <- Rows,
+                         lists:member(Type, ?PLAYED_FOR)]).

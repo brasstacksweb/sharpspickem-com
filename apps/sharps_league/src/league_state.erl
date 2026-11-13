@@ -9,7 +9,7 @@
          pending_orders/1, pending_trades/1, battles/1, openings/1, stake/1, max_teams/1,
          owner_ledger/1, house_ledger/1, house_balance/1, prize_pool/1, playoff_slots/1,
          contributions/1, contribution/2, pending_contribution/2,
-         contributions_pending/1]).
+         contributions_pending/1, realized/2, earlier_portfolio/2]).
 
 -export_type([state/0, event/0, ledger_row/0, game/0, order/0, trade/0, battle/0,
               opening/0]).
@@ -76,6 +76,7 @@
   | {schedule_synced, [game()]}
   | {poll_applied, #{week := pos_integer(), poll := ap | cfp,
                      ranks := #{team() => 1..25}}}
+  | {portfolios_recorded, #{week := pos_integer(), values := #{owner() => units()}}}
   | {openings_scheduled, [opening()]}
   | {buyback_boundaries, #{narrows_at := utc(), closes_at := utc()}}
   | {draft_created, #{order := [owner()]}}
@@ -127,6 +128,8 @@
     team_order := [team()],
     schedule := [game()],
     ranks := #{team() => 1..25},
+    poll_weeks := [pos_integer()],
+    portfolio_history := #{pos_integer() => #{owner() => units()}},
     openings := [opening()],
     last_priced_opening := utc() | no_opening_yet,
     draft := no_draft | football_draft:draft(),
@@ -139,6 +142,7 @@
     battles_created := non_neg_integer(),
     owner_ledger := [ledger_row()],
     house_ledger := [ledger_row()],
+    realized := #{owner() => units()},
     prize_pool := units() | not_frozen,
     playoff_slots := [football_playoff_payout:recorded()],
     season_settled := boolean()
@@ -151,10 +155,12 @@ new({league_opened, #{settings := Settings, commissioner := Commissioner,
       owners => #{Owner => #{funds_units => 0} || Owner <- Owners}, owner_order => Owners,
       contributions => buy_ins(Owners, Settings),
       teams => #{Team => #{owner => house} || Team <- Teams},
-      team_order => Teams, schedule => [], ranks => #{}, openings => [],
+      team_order => Teams, schedule => [], ranks => #{}, poll_weeks => [],
+      portfolio_history => #{}, openings => [],
       last_priced_opening => no_opening_yet, draft => no_draft, transactions => [],
       orders => #{}, orders_created => 0, trades => #{}, trades_proposed => 0,
       battles => #{}, battles_created => 0, owner_ledger => [], house_ledger => [],
+      realized => #{},
       prize_pool => not_frozen, playoff_slots => [], season_settled => false}.
 
 buy_ins(Owners, #{buy_in_units := BuyIn}) when BuyIn > 0 ->
@@ -193,8 +199,12 @@ apply_event({funds_adjusted, #{owner := Owner, units := Units, reason := Reason}
     Adjusted#{owner_ledger := [Entry#{reason => Reason} | Earlier]};
 apply_event({schedule_synced, Games}, State) ->
     State#{schedule := Games};
-apply_event({poll_applied, #{ranks := Ranks}}, State) ->
-    State#{ranks := Ranks};
+apply_event({poll_applied, #{week := Week, ranks := Ranks}},
+            #{poll_weeks := Weeks} = State) ->
+    State#{ranks := Ranks, poll_weeks := Weeks ++ [Week]};
+apply_event({portfolios_recorded, #{week := Week, values := Values}},
+            #{portfolio_history := History} = State) ->
+    State#{portfolio_history := History#{Week => Values}};
 apply_event({openings_scheduled, Openings}, State) ->
     State#{openings := Openings};
 apply_event({buyback_boundaries, Boundaries}, #{settings := Settings} = State) ->
@@ -236,11 +246,12 @@ apply_event({team_bought, #{owner := Owner, team := Team, price_units := Price}}
 apply_event({team_added, #{owner := Owner, team := Team}}, State) ->
     {_Transaction, Recorded} = transaction(add, Team, State),
     owned(Team, Owner, 0, Recorded);
-apply_event({team_dropped, #{team := Team}}, State) ->
+apply_event({team_dropped, #{owner := Owner, team := Team}}, State) ->
     {_Transaction, Recorded} = transaction(drop, Team, State),
-    to_the_house(Team, Recorded);
+    to_the_house(Team, realized(Owner, 0, Team, Recorded));
 apply_event({team_sold, #{owner := Owner, team := Team, price_units := Price}}, State) ->
-    {Transaction, Recorded} = transaction(house_sale, Team, State),
+    Realized = realized(Owner, Price, Team, State),
+    {Transaction, Recorded} = transaction(house_sale, Team, Realized),
     Sold = to_the_house(Team, Recorded),
     Paid = owner_entry(Owner, house_sale, Price, {team, Team}, Sold),
     house_entry(Owner, house_sale, -Price, {transaction, Transaction}, Paid);
@@ -355,9 +366,15 @@ refunded_by_the_house(Owner, Team, Price, Transaction, State) ->
     Refunded = owner_entry(Owner, draft_reversal, Price, {team, Team}, State),
     house_entry(Owner, reversal, -Price, {transaction, Transaction}, Refunded).
 
-moved(#{team := Team, to := To, new_basis_units := NewBasis}, State) ->
-    {_Transaction, Recorded} = transaction(trade, Team, State),
+moved(#{team := Team, from := From, to := To, proceeds_units := Proceeds,
+        new_basis_units := NewBasis}, State) ->
+    Realized = realized(From, Proceeds, Team, State),
+    {_Transaction, Recorded} = transaction(trade, Team, Realized),
     owned(Team, To, NewBasis, Recorded).
+
+realized(Owner, Proceeds, Team, #{teams := Teams, realized := Realized} = State) ->
+    #{Team := #{basis_units := Basis}} = Teams,
+    State#{realized := Realized#{Owner => maps:get(Owner, Realized, 0) + Proceeds - Basis}}.
 
 paid_between_owners(_Number, #{cash_to_a_units := 0}, State) ->
     State;
@@ -406,6 +423,19 @@ house_entry(Owner, Type, Amount, Related, #{house_ledger := Rows} = State) ->
 row(Entry, Owner, Type, Amount, After, Related) ->
     #{entry => Entry, owner => Owner, type => Type, amount_units => Amount,
       balance_after_units => After, related => Related}.
+
+-spec earlier_portfolio(owner(), state()) -> units() | no_earlier_poll.
+earlier_portfolio(_Owner, #{poll_weeks := []}) ->
+    no_earlier_poll;
+earlier_portfolio(Owner, #{poll_weeks := Weeks, portfolio_history := History}) ->
+    case [Week || Week := _Values <- History, Week < lists:last(Weeks)] of
+        [] -> no_earlier_poll;
+        Earlier -> maps:get(Owner, maps:get(lists:max(Earlier), History))
+    end.
+
+-spec realized(owner(), state()) -> units().
+realized(Owner, #{realized := Realized}) ->
+    maps:get(Owner, Realized, 0).
 
 -spec funds(owner(), state()) -> units().
 funds(Owner, #{owners := Owners}) ->

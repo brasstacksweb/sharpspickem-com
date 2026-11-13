@@ -154,8 +154,12 @@ and §8's two boundaries, as instants. The PHP's database ids are recorded as na
 (owners, teams) or as their order of creation within the league (Battles, trades,
 transactions, orders, playoff payouts, ledger entries), and times are the fixture's own,
 not the replay's shifted clock. Each week ends with the league caught up and a snapshot of
-funds, rosters, the House, each owner's Portfolio Value and Alpha as the PHP's
-`portfolio_summary()` reports them, and, once §12 has frozen it, the Prize Pool. The
+funds, rosters, the House, each owner's Portfolio Value, Alpha and weekly change as the
+PHP's `portfolio_summary()` reports them, and, once §12 has frozen it, the Prize Pool. The
+weekly change is measured against the snapshot the PHP last wrote for an earlier week, and
+the PHP rewrites the current week's snapshot every time it syncs the polls, so a step on
+which the snapshots changed says so (`portfolios`) and the replay records the port's at that
+moment. The
 standings themselves are not compared: the PHP breaks a tie in Alpha by Portfolio Value and
 then by name, where this port ranks equal Alphas together, so a tie at the top is
 co-champions (Trevor's ruling). After the regular

@@ -22,6 +22,7 @@ final class Trace
     private int $ownerMark = 0;
     private int $houseMark = 0;
     private int $pollMark = 0;
+    private ?array $lastSnapshots = null;
     private int $firstKickoff;
 
     public function __construct(array $fixture)
@@ -122,6 +123,13 @@ final class Trace
                 $this->settledOpenings[$opening['id']] = true;
             }
         }
+        $snapshots = db()->prepare('SELECT week, owner_id, portfolio_value_cents
+                                      FROM portfolio_snapshots WHERE league_id = ?
+                                  ORDER BY week, owner_id');
+        $snapshots->execute([$this->leagueId]);
+        $recorded = $snapshots->fetchAll(PDO::FETCH_NUM);
+        $rewritten = ($this->lastSnapshots ?? []) !== $recorded;
+        $this->lastSnapshots = $recorded;
         $facts = [
             'openings'   => $scheduled,
             'boundaries' => [
@@ -132,7 +140,7 @@ final class Trace
         $changed = array_filter($facts, fn (array $fact, string $name): bool
             => ($this->lastFacts[$name] ?? null) !== $fact, ARRAY_FILTER_USE_BOTH);
         $this->lastFacts = $facts;
-        return $changed;
+        return $changed + ($rewritten ? ['portfolios' => true] : []);
     }
 
     private function newPolls(): array
@@ -217,7 +225,8 @@ function week_end(int $leagueId): array
     foreach ($owners as $owner) {
         $summary = portfolio_summary((int) $owner['id'], $leagueId);
         $standings[$owner['display_name']] = ['portfolio' => $summary['portfolio_value_cents'],
-                                              'alpha' => $summary['alpha_cents']];
+                                              'alpha' => $summary['alpha_cents'],
+                                              'change' => $summary['change_cents']];
     }
     $teams = db()->prepare('SELECT t.name, o.display_name AS owner, t.acquired_price_cents
                               FROM teams t JOIN owners o ON o.id = t.owner_id
