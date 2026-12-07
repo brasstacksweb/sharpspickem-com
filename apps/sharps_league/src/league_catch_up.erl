@@ -26,7 +26,9 @@ moments(State) ->
         ++ lists:append([game_moments(Game) || Game <- league_state:games(State)]).
 
 game_moments(#{kickoff := Kickoff, final_at := FinalAt}) ->
-    [football_battle:line_freezes_at(Kickoff), Kickoff, FinalAt].
+    [football_battle:line_freezes_at(Kickoff), Kickoff, FinalAt];
+game_moments(#{kickoff := Kickoff}) ->
+    [football_battle:line_freezes_at(Kickoff), Kickoff].
 
 step(openings, Now, State) -> openings(Now, State);
 step(bind, Now, State) -> league_battles:bound(Now, State);

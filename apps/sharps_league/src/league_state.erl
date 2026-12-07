@@ -4,15 +4,15 @@
 
 -export([funds/2, teams_held/1, held_by/2, team/2, rank/2, market_value/2, team_order/1,
          extra_games_this_week/3, team_extra_games/3, escrow/2, battle_season/2,
-         season_over/2, buyback_stage/2, availability/2, games/1, game_of/2,
+         season_over/2, buyback_stage/2, availability/2, games/1, game/2, key/1, game_of/2,
          final_score/3,
          pending_orders/1, pending_trades/1, battles/1, openings/1, stake/1, max_teams/1,
          owner_ledger/1, house_ledger/1, house_balance/1, prize_pool/1, playoff_slots/1,
          contributions/1, contribution/2, pending_contribution/2,
          contributions_pending/1, realized/2, earlier_portfolio/2]).
 
--export_type([state/0, event/0, ledger_row/0, game/0, order/0, trade/0, battle/0,
-              opening/0]).
+-export_type([state/0, event/0, ledger_row/0, game/0, game_key/0, order/0, trade/0,
+              battle/0, opening/0]).
 
 -define(LEAD_SECONDS, 1800).
 
@@ -26,9 +26,14 @@
 
 -type game() :: #{week := pos_integer(), season_type := regular | postseason,
                   home_team := team(), away_team := team(), kickoff := utc(),
-                  line := football_battle_result:line(), final_at := utc(),
-                  home_points := non_neg_integer(), away_points := non_neg_integer(),
+                  line := football_battle_result:line(), final_at => utc(),
+                  home_points => non_neg_integer(), away_points => non_neg_integer(),
                   notes => binary()}.
+
+-type game_key() :: #{season_type := regular | postseason, week := pos_integer(),
+                      home_team := team(), away_team := team()}.
+
+-type points() :: #{home_points := non_neg_integer(), away_points := non_neg_integer()}.
 
 -type order() :: #{number := pos_integer(), owner := owner(), team := team(),
                    kind := bid | add | drop | sale, amount_units := units() | none,
@@ -74,6 +79,8 @@
   | {contribution_reversed, pos_integer(), units()}
   | {funds_adjusted, #{owner := owner(), units := units(), reason := binary()}}
   | {schedule_synced, [game()]}
+  | {line_quoted, game_key(), football_battle_result:line(), utc()}
+  | {game_final, game_key(), points(), utc()}
   | {poll_applied, #{week := pos_integer(), poll := ap | cfp,
                      ranks := #{team() => 1..25}}}
   | {portfolios_recorded, #{week := pos_integer(), values := #{owner() => units()}}}
@@ -197,8 +204,12 @@ apply_event({funds_adjusted, #{owner := Owner, units := Units, reason := Reason}
     #{owner_ledger := [Entry | Earlier]} = Adjusted =
         owner_entry(Owner, commissioner_adjustment, Units, none, State),
     Adjusted#{owner_ledger := [Entry#{reason => Reason} | Earlier]};
-apply_event({schedule_synced, Games}, State) ->
-    State#{schedule := Games};
+apply_event({schedule_synced, Games}, #{schedule := Known} = State) ->
+    State#{schedule := [as_known(Game, Known) || Game <- Games]};
+apply_event({line_quoted, Key, Line, _QuotedAt}, State) ->
+    game_changed(Key, #{line => Line}, State);
+apply_event({game_final, Key, Points, FinalAt}, State) ->
+    game_changed(Key, Points#{final_at => FinalAt}, State);
 apply_event({poll_applied, #{week := Week, ranks := Ranks}},
             #{poll_weeks := Weeks} = State) ->
     State#{ranks := Ranks, poll_weeks := Weeks ++ [Week]};
@@ -527,7 +538,8 @@ season_over(Now, #{schedule := Schedule} = State) ->
         andalso Postseason =/= []
         andalso all_finished(Postseason, Now).
 
-finished(#{final_at := FinalAt}, Now) -> FinalAt =< Now.
+finished(#{final_at := FinalAt}, Now) -> FinalAt =< Now;
+finished(_StillToPlay, _Now) -> false.
 
 -spec buyback_stage(utc(), state()) -> football_house_buyback:stage().
 buyback_stage(Now, #{settings := #{closes_at := ClosesAt}}) when Now >= ClosesAt ->
@@ -553,9 +565,35 @@ availability(Now, #{team_order := Teams, battles := Battles,
           now => Now,
           kickoff_lead_seconds => ?LEAD_SECONDS}).
 
-availability_game(#{final_at := FinalAt} = Game, Now) ->
+availability_game(Game, Now) ->
     (maps:with([home_team, away_team, kickoff, week, season_type], Game))#{
-        completed => FinalAt =< Now}.
+        completed => finished(Game, Now)}.
+
+-spec game(game_key(), state()) -> game() | not_scheduled.
+game(Key, #{schedule := Schedule}) ->
+    case [Game || Game <- Schedule, key(Game) =:= Key] of
+        [Game | _Again] -> Game;
+        [] -> not_scheduled
+    end.
+
+-spec key(game()) -> game_key().
+key(Game) ->
+    maps:with([season_type, week, home_team, away_team], Game).
+
+as_known(Game, Known) ->
+    case [Earlier || Earlier <- Known, key(Earlier) =:= key(Game)] of
+        [Earlier | _Again] ->
+            maps:merge(maps:without([line, final_at, home_points, away_points], Game),
+                       maps:with([line, final_at, home_points, away_points], Earlier));
+        [] ->
+            Game
+    end.
+
+game_changed(Key, Changes, #{schedule := Schedule} = State) ->
+    State#{schedule := [case key(Game) of
+                            Key -> maps:merge(Game, Changes);
+                            _Another -> Game
+                        end || Game <- Schedule]}.
 
 -spec games(state()) -> [game()].
 games(#{schedule := Schedule}) -> Schedule.

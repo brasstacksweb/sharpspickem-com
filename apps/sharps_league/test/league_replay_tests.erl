@@ -17,10 +17,12 @@ disagreements(Trace) ->
     Fixture = fixture(maps:get(<<"year">>, Header)),
     [#{<<"event">> := <<"league">>} = Setup | [Funded | _Later] = Played] = Steps,
     {ok, League} = league:open(scratch_directory(Trace), opening(Setup, Fixture)),
-    ok = league:observe(League, {schedule_synced, schedule(Fixture)}),
+    Schedule = schedule(Fixture),
+    ok = league:observe(League, {schedule_synced, [still_to_play(Game) || Game <- Schedule]}),
     try
         replay(League, Played, Fixture,
-               #{php_battles => #{}, factory_top_ups => factory_top_ups(Setup, Funded)})
+               #{php_battles => #{}, factory_top_ups => factory_top_ups(Setup, Funded),
+                 finals => finals(Schedule)})
     after
         league:close(League)
     end.
@@ -29,13 +31,26 @@ replay(_League, [], _Fixture, _Php) ->
     [];
 replay(League, [Step | Later], Fixture, #{php_battles := PhpBattles} = Php) ->
     Battles = maps:merge(PhpBattles, battles_made(Step)),
-    Numbered = Php#{php_battles := Battles},
+    Numbered = Php#{php_battles := Battles, finals := finals_reported(League, at(Step), Php)},
     case played(League, Step, Fixture,
                 fun(Kind, Number) -> port_number(Kind, Number, Numbered, League) end)
              ++ invariants_hold(League, Step) of
         [] -> replay(League, Later, Fixture, Numbered);
         Disagreement -> Disagreement
     end.
+
+still_to_play(Game) ->
+    maps:without([final_at, home_points, away_points], Game).
+
+finals(Schedule) ->
+    lists:sort([{FinalAt, {game_final, league_state:key(Game),
+                           maps:with([home_points, away_points], Game), FinalAt}}
+                || #{final_at := FinalAt} = Game <- Schedule]).
+
+finals_reported(League, Now, #{finals := Finals}) ->
+    {Reported, Later} = lists:splitwith(fun({FinalAt, _Final}) -> FinalAt =< Now end, Finals),
+    lists:foreach(fun({_FinalAt, Final}) -> ok = league:observe(League, Final) end, Reported),
+    Later.
 
 factory_top_ups(#{<<"settings">> := #{<<"initial_contribution_cents">> := BuyIn}},
                 #{<<"event">> := <<"setup">>} = Funded) ->

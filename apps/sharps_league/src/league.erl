@@ -76,8 +76,8 @@ handle_call({act, Request}, _From, #{state := State} = League) ->
     end;
 handle_call({catch_up, Now}, _From, #{state := State} = League) ->
     {reply, ok, record(league_catch_up:catch_up(Now, State), League)};
-handle_call({observe, Fact}, _From, League) ->
-    {reply, ok, kept_up(record([Fact], League))};
+handle_call({observe, Fact}, _From, #{state := State} = League) ->
+    {reply, ok, kept_up(record(league_facts:recorded(Fact, State), League))};
 handle_call({record_portfolios, Now}, _From, #{state := State} = League) ->
     {reply, ok, record(league_standings:recorded(Now, State), League)};
 handle_call(state, _From, #{state := State} = League) ->
