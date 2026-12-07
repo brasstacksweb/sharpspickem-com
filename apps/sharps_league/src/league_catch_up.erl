@@ -1,6 +1,6 @@
 -module(league_catch_up).
 
--export([catch_up/2]).
+-export([catch_up/2, next_due/2]).
 
 -type utc() :: {utc, integer()}.
 
@@ -13,6 +13,20 @@ catch_up(Now, State) ->
                     end, {[], State},
                     [openings, bind, settle, create, freeze, expire, pay]),
     Events.
+
+-spec next_due(utc(), league_state:state()) -> utc() | nothing_scheduled.
+next_due(After, State) ->
+    case [Moment || Moment <- moments(State), Moment > After] of
+        [] -> nothing_scheduled;
+        Later -> lists:min(Later)
+    end.
+
+moments(State) ->
+    [At || #{at := At} <- league_state:openings(State)]
+        ++ lists:append([game_moments(Game) || Game <- league_state:games(State)]).
+
+game_moments(#{kickoff := Kickoff, final_at := FinalAt}) ->
+    [football_battle:line_freezes_at(Kickoff), Kickoff, FinalAt].
 
 step(openings, Now, State) -> openings(Now, State);
 step(bind, Now, State) -> league_battles:bound(Now, State);

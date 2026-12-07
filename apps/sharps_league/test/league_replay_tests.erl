@@ -143,7 +143,19 @@ as_the_factory_credits(Row) -> Row.
 caught_up(League, Step, Port) ->
     Before = ledgers(League),
     ok = league:catch_up(League, at(Step)),
-    compare(Step, true, new_rows(Before, ledgers(League)), Port).
+    compare(Step, true, new_rows(Before, ledgers(League)), Port)
+        ++ quiet_until_due(at(Step), league:state(League), Step).
+
+quiet_until_due({utc, CaughtUpAt} = Now, State, Step) ->
+    Until = case league_catch_up:next_due(Now, State) of
+                nothing_scheduled -> CaughtUpAt + 86400 * 400;
+                {utc, Due} -> Due
+            end,
+    [#{step => without_facts(Step), due_before_next_due => {utc, Moment}, events => Events}
+     || Moment <- lists:usort([CaughtUpAt, (CaughtUpAt + Until) div 2, Until - 1]),
+        Moment >= CaughtUpAt,
+        Events <- [league_catch_up:catch_up({utc, Moment}, State)],
+        Events =/= []].
 
 compare(#{<<"ledger">> := Recorded} = Step, SameAnswer, {OwnerRows, HouseRows}, Port) ->
     Expected = {[row(Row, Port) || #{<<"book">> := <<"owner">>} = Row <- Recorded],

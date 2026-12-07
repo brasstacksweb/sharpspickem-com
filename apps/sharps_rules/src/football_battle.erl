@@ -2,7 +2,7 @@
 
 -rule("§11").
 
--export([matchups/3, bind/2, raise/2, answer_raise/3]).
+-export([matchups/3, bind/2, raise/2, answer_raise/3, line_freezes_at/1]).
 
 -export_type([game/0, matchup/0, binding/0]).
 
@@ -75,11 +75,17 @@ bind(#{home_owner := Home, away_owner := Away, holders_now := {Home, Away}} = Bi
 bind(_TeamChangedHands, _Why) ->
     dissolved.
 
-when_the_line_freezes(#{kickoff := {utc, Kickoff}, now := {utc, Now}} = Binding)
-  when Kickoff - ?LINE_FREEZE_SECONDS =< Now ->
-    both_can_cover(Binding);
-when_the_line_freezes(_StillOpen) ->
+when_the_line_freezes(#{kickoff := {utc, _} = Kickoff, now := Now} = Binding) ->
+    case line_freezes_at(Kickoff) =< Now of
+        true -> both_can_cover(Binding);
+        false -> not_yet
+    end;
+when_the_line_freezes(_Unscheduled) ->
     not_yet.
+
+-spec line_freezes_at(utc()) -> utc().
+line_freezes_at({utc, Kickoff}) ->
+    {utc, Kickoff - ?LINE_FREEZE_SECONDS}.
 
 both_can_cover(#{stake_units := Stake, funds_units := {Home, Away}})
   when Home >= Stake, Away >= Stake ->
